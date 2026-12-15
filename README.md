@@ -280,7 +280,6 @@ g++ -std=c++20 -O3 -Iinclude \
 | `kennedy.xls` | Spreadsheet | 1,029,744 B | *TBD* | *TBD* | *TBD* | `CRC32 OK` |
 | `sum` | SPARC binary | 38,240 B | *TBD* | *TBD* | *TBD* | `CRC32 OK` |
 
-*(Populate this table with your `-O3` build numbers from `corpus_runner` once Stage 2 is complete.)*
 
 ---
 

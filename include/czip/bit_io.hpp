@@ -46,4 +46,4 @@ private:
     uint8_t bitCount_ = 0;
 };
 
-} // namespace czip
+} 

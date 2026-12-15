@@ -1,9 +1,7 @@
 # CZIP — Lossless DEFLATE-Style File Compressor & Archiver
 
 ![C++20](https://img.shields.io/badge/C%2B%2B-20-00599C?style=flat&logo=cplusplus)
-![CMake](https://img.shields.io/badge/CMake-3.20%2B-064F8C?style=flat&logo=cmake)
-![Dependencies](https://img.shields.io/badge/Core%20Dependencies-Zero%20(STL%20Only)-brightgreen?style=flat)
-![Tests](https://img.shields.io/badge/Tests-Catch2%20v3-blue?style=flat)
+![Dependencies](https://img.shields.io/badge/Dependencies-Zero%20(STL%20Only)-brightgreen?style=flat)
 ![License](https://img.shields.io/badge/License-MIT-yellow?style=flat)
 
 **CZIP** is a standalone, lossless file compression and archiving utility built from scratch in **Modern C++20**. Designed without third-party compression libraries (`zlib`, `zstd`, or `libarchive`), CZIP operates directly on raw binary byte streams to pack individual files or recursive directory trees into a custom `.czip` binary archive and restore them bit-for-bit intact.
@@ -14,7 +12,7 @@ Under the hood, the engine pairs a **32 KB hash-chained LZ77** sliding-window ma
 
 ## Key Features
 
-- **Zero External Compression Dependencies:** The entire core engine (`czip_core`) is implemented using only the C++20 Standard Library (`<bit>`, `<span>`, `<filesystem>`, `<chrono>`, `<queue>`, `<array>`).
+- **Zero External Dependencies:** The entire engine and test suite are implemented using only the C++20 Standard Library (`<bit>`, `<span>`, `<filesystem>`, `<chrono>`, `<queue>`, `<array>`).
 - **DEFLATE-Lite Pipeline:** Eliminates repeated byte sequences via LZ77 `(distance, length)` back-references and removes statistical skew via Canonical Huffman entropy coding.
 - **Automatic High-Entropy Fallback:** Automatically switches to `Mode 0 (Store)` for already-compressed or incompressible inputs (such as `.jpg`, `.png`, `.mp4`, or `.zip`) so archives never inflate.
 - **Bit-Exact Integrity Verification:** Computes CRC32 checksums on input and validates restored bytes during extraction, immediately rejecting corrupted archives.
@@ -145,7 +143,6 @@ classDiagram
 
 ```text
 czip/
-├── CMakeLists.txt
 ├── README.md
 ├── .gitignore
 ├── include/
@@ -164,6 +161,7 @@ czip/
 │   ├── lz77.cpp
 │   └── main.cpp                # CLI entry point & throughput benchmark reporter
 ├── tests/
+│   ├── test_main.cpp           # Standalone unit test runner
 │   ├── test_bit_io.cpp         # Arbitrary bit-width packing & boundary tests
 │   ├── test_crc32.cpp          # Standard IEEE 802.3 test vectors
 │   ├── test_huffman.cpp        # Edge cases: empty, 1-byte, single-symbol, skewed
@@ -178,35 +176,43 @@ czip/
 ## Getting Started
 
 ### Prerequisites
-- A **C++20-compliant compiler**:
-  - GCC `11+`
-  - Clang `14+`
-  - MSVC `19.30+` (Visual Studio 2022)
-- **CMake `3.20+`**
-- Internet access on first configure (only if building unit tests, to fetch Catch2 v3 via `FetchContent`)
+A **C++20-compliant compiler**:
+- **GCC** `11+`
+- **Clang** `14+`
+- **MSVC** `19.30+` (Visual Studio 2022)
 
 ### Build from Source
 
 ```bash
 git clone [https://github.com/](https://github.com/)<your-username>/czip.git
 cd czip
-
-# Configure and build in Release mode
-cmake -B build -DCMAKE_BUILD_TYPE=Release
-cmake --build build -j
+mkdir -p build
 ```
 
-To build without downloading Catch2 tests:
-
+**GCC / Clang (Linux, macOS, MinGW):**
 ```bash
-cmake -B build -DCMAKE_BUILD_TYPE=Release -DCZIP_BUILD_TESTS=OFF
-cmake --build build -j
+g++ -std=c++20 -O3 -Wall -Wextra -Wpedantic -Iinclude \
+    src/archiver.cpp src/bit_io.cpp src/crc32.cpp src/huffman.cpp src/lz77.cpp src/main.cpp \
+    -o build/czip
 ```
 
-### Run Unit Tests
+**MSVC (Developer Command Prompt on Windows):**
+```bat
+cl /std:c++20 /O2 /W4 /EHsc /Iinclude ^
+    src\archiver.cpp src\bit_io.cpp src\crc32.cpp src\huffman.cpp src\lz77.cpp src\main.cpp ^
+    /Fe:build\czip.exe
+```
+
+### Build & Run Unit Tests
 
 ```bash
-ctest --test-dir build --output-on-failure
+g++ -std=c++20 -O2 -Wall -Wextra -Wpedantic -Iinclude \
+    src/archiver.cpp src/bit_io.cpp src/crc32.cpp src/huffman.cpp src/lz77.cpp \
+    tests/test_main.cpp tests/test_bit_io.cpp tests/test_crc32.cpp \
+    tests/test_huffman.cpp tests/test_lz77.cpp tests/test_roundtrip.cpp \
+    -o build/czip_tests
+
+./build/czip_tests
 ```
 
 ---
@@ -256,9 +262,13 @@ CZIP reads every file as an opaque sequence of raw bytes (`std::span<const std::
 
 ## Benchmarks & Evaluation
 
-Benchmarks are evaluated against the standard **Canterbury Corpus** (`2,810,784 bytes` across 11 files) plus mixed C++/CSV/PNG workloads. Run the benchmark harness after building in `Release` mode:
+Benchmarks are evaluated against the standard **Canterbury Corpus** (`2,810,784 bytes` across 11 files) plus mixed C++/CSV/PNG workloads. Compile and run the benchmark harness with optimizations enabled:
 
 ```bash
+g++ -std=c++20 -O3 -Iinclude \
+    src/archiver.cpp src/bit_io.cpp src/crc32.cpp src/huffman.cpp src/lz77.cpp \
+    benchmarks/corpus_runner.cpp -o build/corpus_runner
+
 ./build/corpus_runner ./benchmarks/canterbury/
 ```
 
@@ -270,14 +280,14 @@ Benchmarks are evaluated against the standard **Canterbury Corpus** (`2,810,784 
 | `kennedy.xls` | Spreadsheet | 1,029,744 B | *TBD* | *TBD* | *TBD* | `CRC32 OK` |
 | `sum` | SPARC binary | 38,240 B | *TBD* | *TBD* | *TBD* | `CRC32 OK` |
 
-*(Populate this table with your Release-build numbers from `corpus_runner` once Stage 2 is complete.)*
+*(Populate this table with your `-O3` build numbers from `corpus_runner` once Stage 2 is complete.)*
 
 ---
 
 ## Development Roadmap
 
-- [x] Project specification, `.czip` binary framing design, and CMake C++20 setup
-- [ ] **Stage 1 (MVP):** `BitWriter`, `BitReader`, `constexpr` `Crc32`, and `HuffmanCodec` with Catch2 round-trip tests
+- [x] Project specification, `.czip` binary framing design, and modular C++20 architecture
+- [ ] **Stage 1 (MVP):** `BitWriter`, `BitReader`, `constexpr` `Crc32`, and `HuffmanCodec` with standalone round-trip unit tests
 - [ ] **Stage 2 (DEFLATE-Lite):** 32 KB hash-chained `Lz77Compressor` and combined LZ77 + Canonical Huffman pipeline
 - [ ] **Stage 3 (Archiver & Benchmarks):** Recursive `std::filesystem` directory archiving, `Store` fallback, `info` CLI subcommand, and Canterbury Corpus benchmark report
 

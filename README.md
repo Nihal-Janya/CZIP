@@ -12,7 +12,7 @@ Under the hood, the engine pairs a **32 KB hash-chained LZ77** sliding-window ma
 ## Key Features
 
 - **Zero External Dependencies:** The entire engine and test suite use only the C++20 Standard Library (`<bit>`, `<span>`, `<filesystem>`, `<chrono>`, `<queue>`, `<array>`).
-- **DEFLATE-Lite Pipeline:** Compresses repeated byte sequences via LZ77 `(distance, length)` back-references and reduces statistical skew via Canonical Huffman entropy coding.
+- **DEFLATE-Lite Pipeline:** Compresses repeated byte sequences via LZ77 `(distance, length)` back-references and reduces statistical skew via Canonical Huffman entropy coding (15-bit Kraft-compliant length cap, tree-less O(1) canonical decoding).
 - **Automatic High-Entropy Fallback:** Switches to `Mode 0 (Store)` for already-compressed or incompressible inputs (such as `.jpg`, `.png`, `.mp4`, or `.zip`) so archives do not inflate.
 - **Bit-Exact Integrity Verification:** Computes CRC32 checksums on input and validates restored bytes during extraction, rejecting corrupted archives.
 - **Recursive Directory Archiving:** Traverses nested folder hierarchies with `std::filesystem` and preserves relative directory structures on extraction.
@@ -148,21 +148,21 @@ czip/
 │   └── czip/
 │       ├── bit_io.hpp          # [Done] BitWriter & BitReader over byte streams
 │       ├── crc32.hpp           # [Done] Constexpr IEEE 802.3 CRC32 calculator
-│       ├── huffman.hpp         # [Next] Canonical Huffman tree builder, encoder & decoder
-│       ├── lz77.hpp            # [Planned] 32 KB hash-chained sliding-window matcher
+│       ├── huffman.hpp         # [Done] Canonical Huffman tree builder, encoder & decoder
+│       ├── lz77.hpp            # [Next] 32 KB hash-chained sliding-window matcher
 │       ├── binary_format.hpp   # [Planned] .czip header structs, magic bytes & mode enums
 │       └── archiver.hpp        # [Planned] Multi-file & directory archive orchestrator
 ├── src/
 │   ├── bit_io.cpp              # [Done]
 │   ├── crc32.cpp               # [Done]
-│   ├── huffman.cpp             # [Next]
-│   ├── lz77.cpp                # [Planned]
+│   ├── huffman.cpp             # [Done]
+│   ├── lz77.cpp                # [Next]
 │   ├── archiver.cpp            # [Planned]
 │   └── main.cpp                # [Planned] CLI entry point & throughput benchmark reporter
 ├── tests/
 │   ├── test_1.cpp              # [Done] Step 1 unit tests (CRC32 & BitWriter/BitReader)
-│   ├── test_2.cpp              # [Next] Step 2 unit tests (Canonical Huffman round-trips)
-│   ├── test_3.cpp              # [Planned] Step 3 unit tests (LZ77 sliding-window matcher)
+│   ├── test_2.cpp              # [Done] Step 2 unit tests (Canonical Huffman & 15-bit cap)
+│   ├── test_3.cpp              # [Next] Step 3 unit tests (LZ77 sliding-window matcher)
 │   └── test_roundtrip.cpp      # [Planned] Full file/folder round-trips & corruption checks
 └── benchmarks/
     └── corpus_runner.cpp       # [Planned] Canterbury Corpus & custom workload profiler
@@ -186,18 +186,24 @@ cd czip
 mkdir build
 ```
 
-### Run Current Step 1 Unit Tests (CRC32 & Bit I/O)
+### Run Unit Tests
 
-**GCC / Clang (PowerShell, Linux, or macOS):**
+**Step 1 — CRC32 & Bit I/O (`tests/test_1.cpp`):**
 ```powershell
 g++ -std=c++20 -O2 -Wall -Wextra -Wpedantic -Iinclude src/crc32.cpp src/bit_io.cpp tests/test_1.cpp -o build/test_1.exe
 .\build\test_1.exe
 ```
 
+**Step 2 — Canonical Huffman Codec (`tests/test_2.cpp`):**
+```powershell
+g++ -std=c++20 -O2 -Wall -Wextra -Wpedantic -Iinclude src/crc32.cpp src/bit_io.cpp src/huffman.cpp tests/test_2.cpp -o build/test_2.exe
+.\build\test_2.exe
+```
+
 **MSVC (Windows Developer Command Prompt):**
 ```bat
-cl /std:c++20 /O2 /W4 /EHsc /Iinclude src\crc32.cpp src\bit_io.cpp tests\test_1.cpp /Fe:build\test_1.exe
-build\test_1.exe
+cl /std:c++20 /O2 /W4 /EHsc /Iinclude src\crc32.cpp src\bit_io.cpp src\huffman.cpp tests\test_2.cpp /Fe:build\test_2.exe
+build\test_2.exe
 ```
 
 ### Build Full CLI Executable (Once Step 4 is Complete)
@@ -274,6 +280,6 @@ g++ -std=c++20 -O3 -Iinclude src/archiver.cpp src/bit_io.cpp src/crc32.cpp src/h
 
 - [x] Project specification, `.czip` binary framing design, and modular C++20 layout
 - [x] **Step 1 (Foundation):** `BitWriter`, `BitReader`, and compile-time `constexpr` `Crc32` with verified unit tests (`tests/test_1.cpp`)
-- [ ] **Step 2 (Entropy Coding):** `HuffmanCodec` (Canonical Huffman tree builder, encoder, and decoder)
+- [x] **Step 2 (Entropy Coding):** `HuffmanCodec` (Canonical Huffman tree builder, 15-bit Kraft length limiter, tree-less decoder) with verified unit tests (`tests/test_2.cpp`)
 - [ ] **Step 3 (Dictionary Matching):** `Lz77Compressor` (32 KB hash-chained sliding-window matcher)
 - [ ] **Step 4 (Archiver & CLI):** `.czip` binary header framing, recursive `std::filesystem` archiver, `Store` fallback, CLI (`compress`, `decompress`, `info`), and Canterbury Corpus benchmarks

@@ -3,20 +3,20 @@
 ![C++20](https://img.shields.io/badge/C%2B%2B-20-00599C?style=flat&logo=cplusplus)
 ![Dependencies](https://img.shields.io/badge/Dependencies-Zero%20(STL%20Only)-brightgreen?style=flat)
 
-**CZIP** is a standalone, lossless file compression and archiving utility built from scratch in **Modern C++20**. Built without third-party compression libraries (`zlib`, `zstd`, or `libarchive`), CZIP operates directly on raw binary byte streams to pack individual files or recursive directory trees into a custom `.czip` binary archive and restore them bit-for-bit intact.
+**CZIP** is a standalone, lossless command-line file compression and archiving utility built from scratch in **Modern C++20**. Built without third-party compression libraries (`zlib`, `zstd`, or `libarchive`), CZIP operates directly on raw binary byte streams to pack individual files or recursive directory trees into a custom `.czip` binary archive and restore them bit-for-bit intact.
 
-Under the hood, the engine pairs a **32 KB hash-chained LZ77** sliding-window matcher with **Canonical Huffman Coding** and verifies every payload using a compile-time `constexpr` **IEEE 802.3 CRC32** checksum.
+Under the hood, the engine pairs a **32 KB hash-chained LZ77** sliding-window matcher with **Canonical Huffman Coding** and verifies every extracted payload using a compile-time `constexpr` **IEEE 802.3 CRC32** checksum.
 
 ---
 
 ## Key Features
 
-- **Zero External Dependencies:** The entire engine and test suite use only the C++20 Standard Library (`<bit>`, `<span>`, `<filesystem>`, `<chrono>`, `<queue>`, `<array>`).
-- **DEFLATE-Lite Pipeline:** Compresses repeated byte sequences via LZ77 `(distance, length)` back-references and reduces statistical skew via Canonical Huffman entropy coding (15-bit Kraft-compliant length cap, tree-less O(1) canonical decoding).
-- **Automatic High-Entropy Fallback:** Switches to `Mode 0 (Store)` for already-compressed or incompressible inputs (such as `.jpg`, `.png`, `.mp4`, or `.zip`) so archives do not inflate.
-- **Bit-Exact Integrity Verification:** Computes CRC32 checksums on input and validates restored bytes during extraction, rejecting corrupted archives.
-- **Recursive Directory Archiving:** Traverses nested folder hierarchies with `std::filesystem` and preserves relative directory structures on extraction.
-- **Built-In Performance Profiling:** Reports compression ratio, space savings (%), and compression/decompression throughput (MB/s) using `std::chrono::steady_clock`.
+- **Zero External Dependencies:** The entire engine, CLI, and test suite use only the C++20 Standard Library (`<bit>`, `<span>`, `<filesystem>`, `<chrono>`, `<queue>`, `<array>`).
+- **DEFLATE-Lite Pipeline:** Eliminates repeated byte sequences via 32 KB LZ77 `(distance, length)` back-references and removes statistical skew via Canonical Huffman coding (15-bit Kraft-compliant length cap, tree-less O(1) decoding).
+- **Automatic High-Entropy Fallback:** In `auto` mode, switches to `Mode 0 (Store)` for already-compressed or incompressible inputs (such as `.jpg`, `.png`, `.mp4`, or `.zip`) so archives never inflate.
+- **Bit-Exact Integrity & Security:** Verifies every extracted file against its stored CRC32 checksum and blocks Zip-Slip path traversal (`..` or absolute paths) during extraction.
+- **Recursive Directory Archiving:** Packs nested folder hierarchies deterministically via `std::filesystem` using normalized `/` path separators for cross-platform extraction.
+- **Built-In Profiling:** Reports compression ratio, space savings (%), elapsed time (ms), and throughput (MB/s) using `std::chrono::steady_clock`.
 
 ---
 
@@ -26,31 +26,44 @@ Under the hood, the engine pairs a **32 KB hash-chained LZ77** sliding-window ma
 flowchart LR
     A[Raw Input Bytes] --> B[CRC32 Checksum]
     A --> C[LZ77 Matcher<br/>32 KB Sliding Window]
-    C --> D[Canonical Huffman<br/>Entropy Coder]
-    D --> E[BitWriter<br/>64-bit Accumulator]
-    E --> F{Compressed < Original?}
-    F -- Yes --> G[Write .czip Header +<br/>Compressed Stream]
-    F -- No --> H[Write .czip Header +<br/>Mode 0 Store Fallback]
-    B --> G
+    C --> D[Flag-Byte Token Packer]
+    D --> E[Canonical Huffman<br/>Entropy Coder]
+    E --> F[BitWriter<br/>64-bit Accumulator]
+    F --> G{Compressed < Original?}
+    G -- Yes --> H[Write .czip Entry +<br/>DeflateLite Payload]
+    G -- No --> I[Write .czip Entry +<br/>Mode 0 Store Fallback]
     B --> H
+    B --> I
 ```
 
 ---
 
 ## Custom `.czip` Binary Format
 
-Each compressed stream uses a deterministic, fixed-offset header so the decoder can reconstruct the Canonical Huffman table without serializing pointer-based trees:
+All multi-byte integers are serialized explicitly in **little-endian** byte order for portability across compilers and operating systems.
+
+### 1. Archive Header (`16 bytes`)
 
 | Offset | Field | Size | Description |
 | :--- | :--- | :--- | :--- |
 | `0x00` | **Magic Bytes** | `4 bytes` | ASCII `"CZIP"` signature to reject invalid files |
-| `0x04` | **Version & Mode** | `2 bytes` | Format version (`1`) + codec mode (`0` = Store, `1` = Huffman, `2` = DeflateLite) |
-| `0x06` | **Original Size** | `8 bytes` | `uint64_t` exact uncompressed byte count |
-| `0x0E` | **CRC32 Checksum** | `4 bytes` | `uint32_t` IEEE 802.3 checksum of original raw bytes |
-| `0x12` | **Code Lengths** | `256 bytes` | Bit-length of each symbol's Canonical Huffman code (`0` if unused) |
-| `0x112` | **Payload Stream** | `Variable` | Packed bit-level compressed stream (or raw bytes in `Store` mode) |
+| `0x04` | **Format Version** | `1 byte` | Format version (`1`) |
+| `0x05` | **Reserved** | `3 bytes` | Reserved flags/padding (`0`) |
+| `0x08` | **Entry Count** | `8 bytes` | `uint64_t` number of file entries in the archive |
 
-For multi-file archives, a directory entry table stores each file's relative path, uncompressed size, compressed size, mode flag, CRC32 checksum, and payload byte offset.
+### 2. File Entry Layout (Repeated `Entry Count` Times)
+
+| Field | Size | Description |
+| :--- | :--- | :--- |
+| **Path Length** | `2 bytes` | `uint16_t` byte length of the relative path |
+| **Relative Path** | `Variable` | Forward-slash (`/`) normalized relative file path |
+| **Codec Mode** | `1 byte` | `0` = Store, `1` = HuffmanOnly, `2` = DeflateLite |
+| **Original Size** | `8 bytes` | `uint64_t` exact uncompressed byte count |
+| **Intermediate Size** | `8 bytes` | `uint64_t` packed LZ77 byte count (`originalSize` for non-DeflateLite) |
+| **Compressed Size** | `8 bytes` | `uint64_t` payload byte count stored on disk |
+| **CRC32 Checksum** | `4 bytes` | `uint32_t` IEEE 802.3 checksum of original raw bytes |
+| **Code Lengths** | `256 bytes` | Bit-length of each symbol's Canonical Huffman code (`0` if unused) |
+| **Payload Stream** | `Variable` | Packed bit-level compressed stream (or raw bytes in `Store` mode) |
 
 ---
 
@@ -59,20 +72,28 @@ For multi-file archives, a directory entry table stores each file's relative pat
 ```mermaid
 classDiagram
     class Archiver {
-        +compressPath(input: path, output: path, mode: CodecMode) ArchiveStats
-        +decompressPath(archive: path, outputDir: path) ArchiveStats
-        +inspectArchive(archive: path) vector~FileEntry~
-        -compressBuffer(data: span~const byte~, mode: CodecMode) CompressedBlock
-        -decompressBuffer(block: CompressedBlock) vector~byte~
+        +compressPath(input: path, archive: path, mode: CodecMode)$ ArchiveStats
+        +decompressPath(archive: path, outputDir: path)$ ArchiveStats
+        +inspectArchive(archive: path)$ vector~FileEntry~
+    }
+
+    class ArchiveStats {
+        +size_t fileCount
+        +uint64_t totalOriginalBytes
+        +uint64_t totalCompressedBytes
+        +double elapsedSeconds
+        +spaceSavingsPercent() double
+        +throughputMBps() double
     }
 
     class FileEntry {
         +string relativePath
+        +CodecMode mode
         +uint64_t originalSize
+        +uint64_t intermediateSize
         +uint64_t compressedSize
         +uint32_t crc32
-        +CodecMode mode
-        +uint64_t payloadOffset
+        +array~uint8_t, 256~ codeLengths
     }
 
     class CodecMode {
@@ -84,7 +105,7 @@ classDiagram
     }
 
     class Crc32 {
-        +compute(data: span~const byte~) uint32_t$
+        +compute(data: span~const byte~)$ uint32_t
         -kTable: array~uint32_t, 256~$
     }
 
@@ -92,7 +113,9 @@ classDiagram
         -windowSize_: size_t
         -maxMatchLen_: size_t
         +encode(input: span~const byte~) vector~Lz77Token~
-        +decode(tokens: span~const Lz77Token~) vector~byte~
+        +decode(tokens: span~const Lz77Token~)$ vector~byte~
+        +packTokens(tokens: span~const Lz77Token~)$ vector~byte~
+        +unpackTokens(packed: span~const byte~)$ vector~Lz77Token~
     }
 
     class Lz77Token {
@@ -103,10 +126,10 @@ classDiagram
     }
 
     class HuffmanCodec {
-        +encode(data: span~const byte~, writer: BitWriter) array~uint8_t, 256~
-        +decode(reader: BitReader, codeLengths: span~const uint8_t, 256~, outSize: uint64_t) vector~byte~
-        -buildCodeLengths(freqs: span~const uint64_t, 256~) array~uint8_t, 256~
-        -buildCanonicalCodes(lengths: span~const uint8_t, 256~) array~uint32_t, 256~
+        +encode(data: span~const byte~, writer: BitWriter)$ array~uint8_t, 256~
+        +decode(reader: BitReader, codeLengths: span~const uint8_t, 256~, outSize: uint64_t)$ vector~byte~
+        -buildCodeLengths(freqs: span~const uint64_t, 256~)$ array~uint8_t, 256~
+        -buildCanonicalCodes(lengths: span~const uint8_t, 256~)$ array~uint32_t, 256~
     }
 
     class BitWriter {
@@ -123,9 +146,11 @@ classDiagram
         -accumulator_: uint64_t
         -bitCount_: uint8_t
         +readBits(numBits: uint8_t) uint32_t
+        +readBit() uint32_t
         +hasMore() bool
     }
 
+    Archiver --> ArchiveStats : returns
     Archiver --> FileEntry : reads / writes
     Archiver --> CodecMode : selects
     Archiver --> Crc32 : verifies integrity
@@ -146,26 +171,24 @@ czip/
 ├── .gitignore
 ├── include/
 │   └── czip/
-│       ├── bit_io.hpp          # [Done] BitWriter & BitReader over byte streams
-│       ├── crc32.hpp           # [Done] Constexpr IEEE 802.3 CRC32 calculator
-│       ├── huffman.hpp         # [Done] Canonical Huffman tree builder, encoder & decoder
-│       ├── lz77.hpp            # [Next] 32 KB hash-chained sliding-window matcher
-│       ├── binary_format.hpp   # [Planned] .czip header structs, magic bytes & mode enums
-│       └── archiver.hpp        # [Planned] Multi-file & directory archive orchestrator
+│       ├── bit_io.hpp          # BitWriter & BitReader (MSB-first 64-bit accumulator)
+│       ├── crc32.hpp           # Compile-time constexpr IEEE 802.3 CRC32 calculator
+│       ├── huffman.hpp         # Canonical Huffman encoder & tree-less decoder
+│       ├── lz77.hpp            # 32 KB hash-chained sliding-window matcher & token packer
+│       ├── binary_format.hpp   # .czip archive constants, FileEntry, CodecMode & LE I/O
+│       └── archiver.hpp        # Multi-file & recursive directory archive orchestrator
 ├── src/
-│   ├── bit_io.cpp              # [Done]
-│   ├── crc32.cpp               # [Done]
-│   ├── huffman.cpp             # [Done]
-│   ├── lz77.cpp                # [Next]
-│   ├── archiver.cpp            # [Planned]
-│   └── main.cpp                # [Planned] CLI entry point & throughput benchmark reporter
-├── tests/
-│   ├── test_1.cpp              # [Done] Step 1 unit tests (CRC32 & BitWriter/BitReader)
-│   ├── test_2.cpp              # [Done] Step 2 unit tests (Canonical Huffman & 15-bit cap)
-│   ├── test_3.cpp              # [Next] Step 3 unit tests (LZ77 sliding-window matcher)
-│   └── test_roundtrip.cpp      # [Planned] Full file/folder round-trips & corruption checks
-└── benchmarks/
-    └── corpus_runner.cpp       # [Planned] Canterbury Corpus & custom workload profiler
+│   ├── bit_io.cpp
+│   ├── crc32.cpp
+│   ├── huffman.cpp
+│   ├── lz77.cpp
+│   ├── archiver.cpp
+│   └── main.cpp                # CLI entry point (compress, decompress, info)
+└── tests/
+    ├── test_1.cpp              # Step 1: CRC32 test vectors & BitWriter/BitReader
+    ├── test_2.cpp              # Step 2: Canonical Huffman edge cases & 15-bit length cap
+    ├── test_3.cpp              # Step 3: LZ77 wraparound, overlaps & DEFLATE-Lite showdown
+    └── test_4.cpp              # Step 4: Recursive archiver, Store fallback & tamper detection
 ```
 
 ---
@@ -178,15 +201,90 @@ A **C++20-compliant compiler**:
 - **Clang** `14+`
 - **MSVC** `19.30+` (Visual Studio 2022)
 
-### Clone & Setup
+### 1. Clone & Create Build Directory
 
+**Windows (PowerShell):**
 ```powershell
 git clone [https://github.com/](https://github.com/)<your-username>/czip.git
 cd czip
-mkdir build
+mkdir build -Force
 ```
 
-### Run Unit Tests
+**Linux / macOS:**
+```bash
+git clone [https://github.com/](https://github.com/)<your-username>/czip.git
+cd czip
+mkdir -p build
+```
+
+---
+
+### 2. Compile the Main `czip` Executable
+
+**Windows (PowerShell with MinGW `g++`):**
+```powershell
+g++ -std=c++20 -O3 -Wall -Wextra -Wpedantic -Iinclude src/crc32.cpp src/bit_io.cpp src/huffman.cpp src/lz77.cpp src/archiver.cpp src/main.cpp -o build/czip.exe
+```
+
+**Windows (MSVC Developer Command Prompt):**
+```bat
+cl /std:c++20 /O2 /W4 /EHsc /Iinclude src\crc32.cpp src\bit_io.cpp src\huffman.cpp src\lz77.cpp src\archiver.cpp src\main.cpp /Fe:build\czip.exe
+```
+
+**Linux / macOS (`g++` or `clang++`):**
+```bash
+g++ -std=c++20 -O3 -Wall -Wextra -Wpedantic -Iinclude \
+    src/crc32.cpp src/bit_io.cpp src/huffman.cpp src/lz77.cpp src/archiver.cpp src/main.cpp \
+    -o build/czip
+```
+
+---
+
+### 3. Add `czip` to Your System `PATH` (Run Globally as `czip`)
+
+Adding the `build/` directory to your `PATH` lets you run `czip` from any directory without typing `.\build\czip.exe`.
+
+#### Windows — PowerShell (Recommended)
+
+Run from the project root directory:
+
+```powershell
+# 1. Permanently append the local build/ folder to your Windows User PATH
+$binDir = (Resolve-Path .\build).Path
+$userPath = [Environment]::GetEnvironmentVariable("Path", "User")
+if ($userPath -notlike "*$binDir*") {
+    $newPath = if ([string]::IsNullOrWhiteSpace($userPath)) { $binDir } else { "$($userPath.TrimEnd(';'));$binDir" }
+    [Environment]::SetEnvironmentVariable("Path", $newPath, "User")
+}
+
+# 2. Refresh PATH in the current PowerShell session (new terminals load it automatically)
+$env:Path += ";$binDir"
+
+# 3. Verify
+Get-Command czip
+```
+
+#### Windows — Settings GUI (Alternative)
+
+1. Press the **Windows key**, search for **`Edit environment variables for your account`**, and press **Enter**.
+2. Under **User variables**, select **`Path`** and click **Edit**.
+3. Click **New**, paste the full path to your `build` folder (for example, `D:\Projects\C++\czip\build`), and click **OK**.
+4. Restart your terminal or VS Code and run `czip` to confirm.
+
+#### Linux / macOS
+
+Add the `build` directory to your shell profile (`~/.bashrc` or `~/.zshrc`), then reload it:
+
+```bash
+echo "export PATH=\"$PWD/build:\$PATH\"" >> ~/.bashrc
+source ~/.bashrc
+```
+
+---
+
+### 4. Compile & Run Unit and Integration Tests
+
+Run from the project root directory (replace `.exe` and `.\build\` with `./build/` on Linux/macOS):
 
 **Step 1 — CRC32 & Bit I/O (`tests/test_1.cpp`):**
 ```powershell
@@ -200,86 +298,72 @@ g++ -std=c++20 -O2 -Wall -Wextra -Wpedantic -Iinclude src/crc32.cpp src/bit_io.c
 .\build\test_2.exe
 ```
 
-**MSVC (Windows Developer Command Prompt):**
-```bat
-cl /std:c++20 /O2 /W4 /EHsc /Iinclude src\crc32.cpp src\bit_io.cpp src\huffman.cpp tests\test_2.cpp /Fe:build\test_2.exe
-build\test_2.exe
+**Step 3 — LZ77 Matcher & DEFLATE-Lite Pipeline (`tests/test_3.cpp`):**
+```powershell
+g++ -std=c++20 -O2 -Wall -Wextra -Wpedantic -Iinclude src/crc32.cpp src/bit_io.cpp src/huffman.cpp src/lz77.cpp tests/test_3.cpp -o build/test_3.exe
+.\build\test_3.exe
 ```
 
-### Build Full CLI Executable (Once Step 4 is Complete)
-
+**Step 4 — Recursive Archiver, Store Fallback & Corruption Rejection (`tests/test_4.cpp`):**
 ```powershell
-g++ -std=c++20 -O3 -Wall -Wextra -Wpedantic -Iinclude src/archiver.cpp src/bit_io.cpp src/crc32.cpp src/huffman.cpp src/lz77.cpp src/main.cpp -o build/czip.exe
+g++ -std=c++20 -O2 -Wall -Wextra -Wpedantic -Iinclude src/crc32.cpp src/bit_io.cpp src/huffman.cpp src/lz77.cpp src/archiver.cpp tests/test_4.cpp -o build/test_4.exe
+.\build\test_4.exe
 ```
 
 ---
 
-## CLI Usage (Target Interface)
+## CLI Usage
 
-### Compress a Single File or Directory
+*(If you did not add `build/` to `PATH`, replace `czip` with `.\build\czip.exe` on Windows or `./build/czip` on Linux/macOS.)*
+
+### Compress a File or Directory
 
 ```powershell
 # Automatic mode (uses DeflateLite, falls back to Store if incompressible)
-.\build\czip.exe compress .\data\logs.csv logs.czip
+czip compress .\src build\src_backup.czip
 
-# Compress an entire folder recursively with explicit DEFLATE-Lite mode
-.\build\czip.exe compress .\src project_src.czip --mode deflate
+# Compress with explicit DEFLATE-Lite mode
+czip compress .\src build\src_deflate.czip --mode deflate
 
-# Compress using Canonical Huffman only (for comparison benchmarks)
-.\build\czip.exe compress .\alice29.txt alice_huff.czip --mode huffman
-```
+# Compress using Canonical Huffman only (useful for ratio comparisons)
+czip compress .\README.md build\readme_huff.czip --mode huffman
 
-### Decompress & Verify Integrity
-
-```powershell
-# Extract to a target file or output directory and verify CRC32 checksums
-.\build\czip.exe decompress project_src.czip .\restored_src
+# Store uncompressed with CRC32 checksums only
+czip compress .\assets build\assets_store.czip --mode store
 ```
 
 ### Inspect an Archive Without Extracting
 
 ```powershell
-# List contained files, codec modes, ratios, space savings, and CRC32 values
-.\build\czip.exe info project_src.czip
+# Display codec mode, original/compressed sizes, space saved (%), and CRC32 for each entry
+czip info build\src_backup.czip
+```
+
+### Decompress & Verify Integrity
+
+```powershell
+# Extract all files preserving directory structure and verify every CRC32 checksum
+czip decompress build\src_backup.czip build\restored_src
 ```
 
 ---
 
 ## Supported Inputs & Expected Behavior
 
-CZIP reads every file as an opaque sequence of raw bytes (`std::span<const std::byte>`), making it format-agnostic:
+CZIP treats every file as an opaque sequence of raw bytes (`std::span<const std::byte>`), making it format-agnostic:
 
 | File Category | Examples | Expected Compression Behavior |
 | :--- | :--- | :--- |
-| **Source Code, Logs & Text** | `.cpp`, `.h`, `.py`, `.html`, `.json`, `.csv`, `.log`, `.txt` | **~50% – 75% size reduction** (`2.0x – 4.0x` ratio) via LZ77 + Huffman |
+| **Source Code, Logs & Text** | `.cpp`, `.hpp`, `.py`, `.html`, `.json`, `.csv`, `.log`, `.txt` | **~50% – 75%+ size reduction** (`2.0x – 4.0x+` ratio) via LZ77 + Huffman |
 | **Uncompressed Raw Binaries** | `.bmp`, `.wav`, raw telemetry dumps | **~20% – 50% size reduction** (`1.25x – 2.0x` ratio) |
-| **Already-Compressed / High Entropy** | `.jpg`, `.png`, `.mp4`, `.zip`, `.pdf` | Automatic **`Mode 0 (Store)`** fallback; stored raw with CRC32 |
-
----
-
-## Benchmarks & Evaluation
-
-Benchmarks are evaluated against the standard **Canterbury Corpus** (`2,810,784 bytes` across 11 files) plus mixed C++/CSV/PNG workloads once Step 4 is complete:
-
-```powershell
-g++ -std=c++20 -O3 -Iinclude src/archiver.cpp src/bit_io.cpp src/crc32.cpp src/huffman.cpp src/lz77.cpp benchmarks/corpus_runner.cpp -o build/corpus_runner.exe
-.\build\corpus_runner.exe .\benchmarks\canterbury\
-```
-
-| Dataset File | Category | Original Size | Huffman-Only | DeflateLite (LZ77+Huff) | Space Saved | Integrity |
-| :--- | :--- | ---: | ---: | ---: | ---: | :---: |
-| `alice29.txt` | English prose | 152,089 B | *TBD* | *TBD* | *TBD* | `CRC32 OK` |
-| `fields.c` | C source code | 11,150 B | *TBD* | *TBD* | *TBD* | `CRC32 OK` |
-| `cp.html` | HTML markup | 24,603 B | *TBD* | *TBD* | *TBD* | `CRC32 OK` |
-| `kennedy.xls` | Spreadsheet | 1,029,744 B | *TBD* | *TBD* | *TBD* | `CRC32 OK` |
-| `sum` | SPARC binary | 38,240 B | *TBD* | *TBD* | *TBD* | `CRC32 OK` |
+| **Already-Compressed / High Entropy** | `.jpg`, `.png`, `.mp4`, `.zip`, `.pdf` | Automatic **`Mode 0 (Store)`** fallback in `auto` mode; stored raw with CRC32 |
 
 ---
 
 ## Development Roadmap
 
 - [x] Project specification, `.czip` binary framing design, and modular C++20 layout
-- [x] **Step 1 (Foundation):** `BitWriter`, `BitReader`, and compile-time `constexpr` `Crc32` with verified unit tests (`tests/test_1.cpp`)
-- [x] **Step 2 (Entropy Coding):** `HuffmanCodec` (Canonical Huffman tree builder, 15-bit Kraft length limiter, tree-less decoder) with verified unit tests (`tests/test_2.cpp`)
-- [ ] **Step 3 (Dictionary Matching):** `Lz77Compressor` (32 KB hash-chained sliding-window matcher)
-- [ ] **Step 4 (Archiver & CLI):** `.czip` binary header framing, recursive `std::filesystem` archiver, `Store` fallback, CLI (`compress`, `decompress`, `info`), and Canterbury Corpus benchmarks
+- [x] **Step 1 (Foundation):** `BitWriter`, `BitReader`, and compile-time `constexpr` `Crc32` (`tests/test_1.cpp`)
+- [x] **Step 2 (Entropy Coding):** `HuffmanCodec` with 15-bit Kraft length limiter and tree-less canonical decoding (`tests/test_2.cpp`)
+- [x] **Step 3 (Dictionary Matching):** 32 KB hash-chained `Lz77Compressor` and flag-byte token packing (`tests/test_3.cpp`)
+- [x] **Step 4 (Archiver & CLI):** Portable little-endian `.czip` framing, recursive `std::filesystem` `Archiver`, `Store` fallback, Zip-Slip validation, and `czip` CLI (`tests/test_4.cpp`)
